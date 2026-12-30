@@ -1,0 +1,4 @@
+*
+!.gitignore
+!socket-manager/
+!socket-manager/.gitkeep

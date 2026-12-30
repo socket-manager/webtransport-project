@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ja">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>SOCKET-MANAGER WebTransport Echo</title>
+        <style>
+            body{
+                font-family:system-ui,sans-serif;
+                max-width:850px;
+                margin:30px auto;
+                padding:0 16px;
+                color:#172536;
+                background:#f5f7fb
+            }
+            h1{
+                font-size:1.6rem
+            }
+            .card{
+                background:white;
+                border:1px solid #dce3eb;
+                border-radius:12px;
+                padding:18px;
+                margin:14px 0
+            }
+            label{
+                display:block;
+                font-weight:600;
+                margin:12px 0 5px
+            }
+            input,textarea,select,button{
+                font:inherit
+            }
+            input,textarea,select{
+                box-sizing:border-box;
+                width:100%;
+                padding:10px;
+                border:1px solid #9caabb;
+                border-radius:6px
+            }
+            textarea{
+                min-height:95px
+            }
+            button{
+                border:0;
+                border-radius:7px;
+                padding:10px 16px;
+                background:#1763bb;
+                color:white;
+                cursor:pointer;
+                margin:10px 8px 0 0
+            }
+            button:disabled{
+                opacity:.45;
+                cursor:not-allowed
+            }
+            .secondary{
+                background:#49586b
+            }
+            .status{
+                font-weight:700
+            }
+            pre{
+                white-space:pre-wrap;
+                overflow-wrap:anywhere;
+                background:#eef3f8;
+                padding:12px;
+                border-radius:6px;
+                min-height:40px
+            }
+            small{
+                color:#475569
+            }
+            .row{
+                display:flex;
+                gap:12px;
+                flex-wrap:wrap
+            }
+            .row>div{
+                flex:1;
+                min-width:200px
+            }
+        </style>
+    </head>
+    <body>
+        <h1>WebTransport エコークライアント</h1>
+        <p>SOCKET-MANAGER / RAWフレーミング。入力した文字列をUTF-8で送信します。</p>
+        <section class="card">
+            <h2>1. 接続</h2>
+            <label for="url">WebTransport URL</label>
+            <input id="url" value="https://127.0.0.1:10000/" spellcheck="false">
+            <label for="hash">自己署名証明書のSHA-256フィンガープリント（任意、16進数64桁）</label>
+            <input id="hash" placeholder="AA:BB:... または64桁" spellcheck="false">
+            <small>自己署名証明書を使用する場合は証明書DERのSHA-256を指定してください。証明書の有効期間などブラウザ側の条件も満たす必要があります。</small>
+            <div>
+                <button id="connect">接続</button>
+                <button id="disconnect" class="secondary" disabled>切断</button>
+            </div>
+            <p class="status" id="status" aria-live="polite">未接続</p>
+        </section>
+        <section class="card">
+            <h2>2. エコー送信</h2>
+            <label for="mode">通信方式</label>
+            <select id="mode">
+                <option value="datagram">DATAGRAM</option>
+                <option value="bidi">BIDI（双方向ストリーム）</option>
+                <option value="uni">UNI（単方向ストリーム）</option>
+            </select>
+            <label for="payload">送信する文字列</label>
+            <textarea id="payload">Hello WebTransport!</textarea>
+            <button id="send" disabled>送信</button>
+            <p>
+                <small>BIDI / UNI は毎回新しいストリームを作成し、送信直後にFINで送信側を閉じます。UNIのエコーはサーバーが新たに開く受信ストリームで待ち受けます。</small>
+            </p>
+        </section>
+        <section class="card">
+            <h2>3. 受信データ</h2>
+            <pre id="received" aria-live="polite">（未受信）</pre>
+            <button id="clear" class="secondary">表示を消去</button>
+        </section>
+        <section class="card">
+            <h2>通信ログ</h2>
+            <pre id="log" aria-live="polite">準備完了</pre>
+        </section>
+        <script>
+(()=>{'use strict';const $=id=>document.getElementById(id);let transport=null,epoch=0,connected=false,busy=false,receivedCount=0;const enc=new TextEncoder(),dec=new TextDecoder();const log=(msg)=>{$('log').textContent+='\n'+new Date().toLocaleTimeString()+' '+msg};const status=(msg)=>{$('status').textContent=msg};const refresh=()=>{$('connect').disabled=!!transport;$('disconnect').disabled=!transport;$('send').disabled=!connected||busy};function display(kind,bytes){receivedCount++;$('received').textContent=(receivedCount===1?'':'\n\n')+'['+kind+'] '+dec.decode(bytes)+ (receivedCount===1?'':$('received').textContent);log('受信 '+kind+' '+bytes.length+' bytes')}
+async function readStream(readable,kind,token){const reader=readable.getReader();try{while(token===epoch){const {value,done}=await reader.read();if(done)break;if(value?.byteLength)display(kind,value)}}catch(e){if(token===epoch)log(kind+' 受信エラー: '+e.message)}finally{reader.releaseLock()}}
+async function acceptStreams(streams,kind,token){const reader=streams.getReader();try{while(token===epoch){const {value,done}=await reader.read();if(done)break;if(kind==='UNI')void readStream(value,'UNI（サーバー発）',token);else{void readStream(value.readable,'BIDI（サーバー発）',token);const writer=value.writable.getWriter();try{await writer.close()}catch{}finally{writer.releaseLock()}}}}catch(e){if(token===epoch)log(kind+' 待受エラー: '+e.message)}finally{reader.releaseLock()}}
+function reset(t,token,msg){if(token!==epoch||transport!==t)return;transport=null;connected=false;busy=false;status(msg);refresh()}
+$('connect').addEventListener('click',async()=>{if(transport)return;if(typeof WebTransport==='undefined'){status('このブラウザはWebTransport非対応です');return}let url;try{url=new URL($('url').value);if(url.protocol!=='https:'||!url.port)throw Error('https URLとポート番号を指定してください')}catch(e){status('URLエラー: '+e.message);return}const options={};const raw=$('hash').value.replace(/[:\s-]/g,'');if(raw){if(!/^[0-9a-fA-F]{64}$/.test(raw)){status('証明書ハッシュはSHA-256の16進数64桁で指定してください');return}const bytes=Uint8Array.from(raw.match(/../g),x=>parseInt(x,16));options.serverCertificateHashes=[{algorithm:'sha-256',value:bytes}]}let t;const token=++epoch;try{t=new WebTransport(url.href,options);transport=t;status('接続中...');refresh();await t.ready;if(token!==epoch)return;connected=true;status('接続済み');refresh();log('接続成功: '+url.href);void readStream(t.datagrams.readable,'DATAGRAM',token);void acceptStreams(t.incomingUnidirectionalStreams,'UNI',token);void acceptStreams(t.incomingBidirectionalStreams,'BIDI',token);t.closed.then(()=>reset(t,token,'切断されました'),e=>{log('接続終了: '+e.message);reset(t,token,'切断されました')})}catch(e){log('接続失敗: '+e.message);if(t){try{t.close()}catch{}}reset(t,token,'接続失敗: '+e.message)}});
+$('disconnect').addEventListener('click',()=>{if(!transport)return;const t=transport;epoch++;transport=null;connected=false;busy=false;try{t.close({closeCode:0,reason:'client close'})}catch(e){log('切断エラー: '+e.message)}status('切断しました');refresh()});
+$('send').addEventListener('click',async()=>{if(!connected||busy||!transport)return;const data=enc.encode($('payload').value);if(!data.length){log('空のデータは送信しません');return}const t=transport,token=epoch,mode=$('mode').value;busy=true;refresh();try{if(mode==='datagram'){const writable=typeof t.datagrams.createWritable==='function'?t.datagrams.createWritable():t.datagrams.writable;const writer=writable.getWriter();try{await writer.write(data)}finally{writer.releaseLock()}}else if(mode==='bidi'){const stream=await t.createBidirectionalStream();void readStream(stream.readable,'BIDI',token);const writer=stream.writable.getWriter();try{await writer.write(data);await writer.close()}finally{writer.releaseLock()}}else{const writable=await t.createUnidirectionalStream();const writer=writable.getWriter();try{await writer.write(data);await writer.close()}finally{writer.releaseLock()}}log('送信 '+mode+' '+data.length+' bytes（RAW）')}catch(e){log('送信エラー: '+e.message)}finally{if(token===epoch){busy=false;refresh()}}});$('clear').addEventListener('click',()=>{receivedCount=0;$('received').textContent='（未受信）';$('log').textContent='表示を消去しました'});refresh()})();
+        </script>
+    </body>
+</html>
